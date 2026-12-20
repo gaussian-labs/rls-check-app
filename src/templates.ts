@@ -10,6 +10,35 @@ function escapeMd(raw: string): string {
     .replace(/\r?\n/g, " ");
 }
 
+/**
+ * Renders untrusted finding prose safely for GitHub Markdown while preserving
+ * balanced inline `code` spans and turning `->` into a crisp arrow `→`.
+ */
+function renderSafeProse(raw: string): string {
+  const normalized = raw.replace(/\r?\n/g, " ").replace(/->/g, "→");
+  // Split on balanced inline code spans so literal backticks inside help/counterexample stay readable
+  const parts = normalized.split(/(`[^`\r\n]+`)/g);
+  return parts
+    .map((part) => {
+      if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
+        const inner = part.slice(1, -1).replace(/\|/g, "\\|");
+        return `\`${inner}\``;
+      }
+      return part
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/`/g, "\\`")
+        .replace(/\|/g, "\\|");
+    })
+    .join("");
+}
+
+function extractSqlSnippet(help: string): string | null {
+  const m = help.match(/`((?:ALTER|REVOKE|GRANT|CREATE|DROP)\s+[^`]+)`/i);
+  return m ? m[1].trim() : null;
+}
+
 function escapeHtmlAttr(raw: string): string {
   return raw
     .replace(/&/g, "&amp;")
@@ -114,9 +143,15 @@ export function renderPrComment(results: WorkerOutput[]): {
       lines.push("");
       for (const f of res.unacceptedFindings) {
         lines.push(`**\`${escapeMd(f.ruleId)}\` on \`${escapeMd(f.table)}\`** (\`${escapeMd(f.file)}:${f.line}\`)`);
-        lines.push(`- *Why it matters:* ${escapeMd(plainEnglishWhy(f.ruleId))}`);
-        lines.push(`- *Proof:* ${escapeMd(f.counterexample)}`);
-        lines.push(`- *Fix:* ${escapeMd(f.help)}`);
+        lines.push(`- *Why it matters:* ${renderSafeProse(plainEnglishWhy(f.ruleId))}`);
+        lines.push(`- *Proof:* ${renderSafeProse(f.counterexample)}`);
+        lines.push(`- *Fix:* ${renderSafeProse(f.help)}`);
+        const sql = extractSqlSnippet(f.help);
+        if (sql) {
+          lines.push("```sql");
+          lines.push(sql);
+          lines.push("```");
+        }
         lines.push("");
       }
       lines.push("</details>");
