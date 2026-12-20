@@ -189,6 +189,20 @@ export function createServer(cfg: AppConfig, pool = new WorkerPool(2, 16, 10_000
       }
 
       const event = req.headers["x-github-event"];
+      const waitForWebhook = process.env.WAIT_FOR_WEBHOOK !== "false";
+
+      if (event === "pull_request" && waitForWebhook) {
+        try {
+          const payload = JSON.parse(rawBody.toString("utf8")) as PullRequestPayload;
+          await processPullRequest(cfg, pool, payload);
+        } catch (err) {
+          console.error("[rls-check-app] PR processing failed:", err instanceof Error ? err.message : String(err));
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ accepted: true }));
+        return;
+      }
+
       res.writeHead(202, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ accepted: true }));
 
