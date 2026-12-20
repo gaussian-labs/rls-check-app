@@ -1,0 +1,19 @@
+{
+  "name": "rls-check-app",
+  "version": "0.1.0",
+  "description": "Zero-config 1-click GitHub App for Postgres & Supabase RLS checks powered by rls-check (PGlite WASM)",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/src/server.js",
+    "test": "npm run build && node --test dist/tests/*.test.js"
+  },
+  "dependencies": {
+    "rls-check": "github:gaussian-labs/rls-check#main"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  }
+}
