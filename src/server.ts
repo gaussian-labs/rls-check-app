@@ -7,6 +7,51 @@ import { renderLandingPage, renderPrivacyPage, renderPrComment } from "./templat
 import type { WorkerOutput } from "./worker.js";
 
 const MAX_WEBHOOK_BYTES = 2 * 1024 * 1024;
+const MAX_SQL_FILES = 500;
+const MAX_TOTAL_SQL_BYTES = 5 * 1024 * 1024;
+const MAX_SINGLE_SQL_BYTES = 1 * 1024 * 1024;
+const MAX_SEEN_DELIVERIES = 500;
+
+export function sanitizeControlChars(raw: string): string {
+  return raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+}
+
+export function rootTouchedByFiles(dir: string, changedFiles: string[]): boolean {
+  const migPrefix = dir + "/";
+  const appPrefix = dir.endsWith("/supabase/migrations")
+    ? dir.slice(0, -"/supabase/migrations".length)
+    : dir === "supabase/migrations"
+      ? ""
+      : dir.endsWith("/migrations")
+        ? dir.slice(0, -"/migrations".length)
+        : "";
+  const cfgFiles = new Set(
+    appPrefix === ""
+      ? ["rls.toml", "rls.contract.json"]
+      : [`${appPrefix}/rls.toml`, `${appPrefix}/rls.contract.json`]
+  );
+  return changedFiles.some((raw) => {
+    const f = raw.replace(/\\/g, "/");
+    return f.startsWith(migPrefix) || cfgFiles.has(f);
+  });
+}
+
+export function checkPreFetchLimits(entries: Array<{ path: string; size?: number }>): void {
+  if (entries.length > MAX_SQL_FILES) {
+    throw new Error(`Too many SQL migration files (${entries.length} > ${MAX_SQL_FILES})`);
+  }
+  let total = 0;
+  for (const e of entries) {
+    const sz = e.size || 0;
+    if (sz > MAX_SINGLE_SQL_BYTES) {
+      throw new Error(`Migration ${e.path} exceeds single-file cap (${sz} > ${MAX_SINGLE_SQL_BYTES} bytes)`);
+    }
+    total += sz;
+    if (total > MAX_TOTAL_SQL_BYTES) {
+      throw new Error(`Total migration SQL exceeds cap (${total} > ${MAX_TOTAL_SQL_BYTES} bytes)`);
+    }
+  }
+}
 
 export interface AppConfig {
   appId: string;
@@ -82,35 +127,47 @@ async function processPullRequest(cfg: AppConfig, pool: WorkerPool, payload: Pul
     }
 
     const headTree = await gh.getTree(owner, repo, headSha);
+    if (headTree.truncated) {
+      await gh.createCheckRun(
+        owner,
+        repo,
+        headSha,
+        "neutral",
+        "rls-check skipped (repository tree truncated)",
+        "GitHub truncated the recursive Git tree for this repository. Run `rls-check` via GitHub Actions (`action.yml`) instead."
+      );
+      return;
+    }
     const allRoots = discoverMigrationRoots(headTree.tree);
     if (allRoots.length === 0) {
       return;
     }
 
     // In monorepos, only replay roots actually touched by the PR (unless file cap was hit)
-    const roots = hitFileCap
-      ? allRoots
-      : allRoots.filter((r) => {
-          const prefix = r.dir.endsWith("/supabase/migrations")
-            ? r.dir.slice(0, -"/supabase/migrations".length) + "/"
-            : r.dir === "supabase/migrations"
-              ? ""
-              : r.dir + "/";
-          return changedFiles.some((f) =>
-            prefix === "" ? isRelevantFilePath(f) : f.startsWith(prefix) && isRelevantFilePath(f)
-          );
-        });
+    const roots = hitFileCap ? allRoots : allRoots.filter((r) => rootTouchedByFiles(r.dir, changedFiles));
     if (roots.length === 0) return;
 
     // Fetch base tree WITHOUT swallowing errors — never fall back to PR head's contractJson!
     const baseTree = await gh.getTree(owner, repo, baseSha);
+    if (baseTree.truncated) {
+      await gh.createCheckRun(
+        owner,
+        repo,
+        headSha,
+        "neutral",
+        "rls-check skipped (base tree truncated)",
+        "GitHub truncated the base branch Git tree. Run `rls-check` via GitHub Actions (`action.yml`) instead."
+      );
+      return;
+    }
     const baseRoots = discoverMigrationRoots(baseTree.tree);
 
     const results: WorkerOutput[] = [];
     for (const root of roots) {
+      checkPreFetchLimits(root.sqlEntries);
       const files = await fetchBlobsBatched(root.sqlEntries, 8, async (entry) => ({
         rel: entry.path,
-        content: await gh.getBlobText(owner, repo, entry.sha),
+        content: await gh.getBlobText(owner, repo, entry.sha, MAX_SINGLE_SQL_BYTES),
       }));
       const baseMatch = baseRoots.find((b) => b.dir === root.dir);
       // Security: always read rls.toml and rls.contract.json from BASE branch so PR head cannot suppress checks
@@ -134,7 +191,7 @@ async function processPullRequest(cfg: AppConfig, pool: WorkerPool, payload: Pul
       gh.createCheckRun(owner, repo, headSha, rendered.conclusion, rendered.title, rendered.body),
     ]);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = sanitizeControlChars(err instanceof Error ? err.message : String(err));
     console.error("[rls-check-app] PR processing failed:", msg);
     await Promise.allSettled([
       gh.createCheckRun(
@@ -149,7 +206,19 @@ async function processPullRequest(cfg: AppConfig, pool: WorkerPool, payload: Pul
   }
 }
 
-export function createServer(cfg: AppConfig, pool = new WorkerPool(2, 16, 10_000)): http.Server {
+export function createServer(cfg: AppConfig, pool = new WorkerPool(1, 16, 8_000)): http.Server {
+  const seenDeliveries = new Set<string>();
+  const deliveryOrder: string[] = [];
+  const markSeen = (id: string): boolean => {
+    if (seenDeliveries.has(id)) return false;
+    seenDeliveries.add(id);
+    deliveryOrder.push(id);
+    if (deliveryOrder.length > MAX_SEEN_DELIVERIES) {
+      const oldest = deliveryOrder.shift();
+      if (oldest) seenDeliveries.delete(oldest);
+    }
+    return true;
+  };
   return http.createServer(async (req, res) => {
     const url = (req.url || "/").split("?")[0];
 
@@ -189,6 +258,12 @@ export function createServer(cfg: AppConfig, pool = new WorkerPool(2, 16, 10_000
       }
 
       const event = req.headers["x-github-event"];
+      const deliveryId = req.headers["x-github-delivery"];
+      if (typeof deliveryId === "string" && deliveryId && !markSeen(deliveryId)) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ accepted: true, duplicate: true }));
+        return;
+      }
       const waitForWebhook = process.env.WAIT_FOR_WEBHOOK !== "false";
 
       if (event === "pull_request" && waitForWebhook) {
@@ -234,6 +309,15 @@ function loadConfigFromEnv(): AppConfig {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const cfg = loadConfigFromEnv();
+  const missing = [
+    !cfg.appId ? "GITHUB_APP_ID" : "",
+    !cfg.privateKeyPem ? "GITHUB_PRIVATE_KEY" : "",
+    !cfg.webhookSecret ? "GITHUB_WEBHOOK_SECRET" : "",
+  ].filter(Boolean);
+  if (missing.length > 0) {
+    console.error(`Missing required env var(s): ${missing.join(", ")}`);
+    process.exit(1);
+  }
   const server = createServer(cfg);
   server.listen(cfg.port, () => {
     console.log(`rls-check-app listening on :${cfg.port}`);

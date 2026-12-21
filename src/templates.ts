@@ -36,7 +36,9 @@ function renderSafeProse(raw: string): string {
 
 function extractSqlSnippet(help: string): string | null {
   const m = help.match(/`((?:ALTER|REVOKE|GRANT|CREATE|DROP)\s+[^`]+)`/i);
-  return m ? m[1].trim() : null;
+  if (!m) return null;
+  // Strip CR/LF and stray backticks so untrusted identifiers cannot break out of the ```sql fence
+  return m[1].replace(/[\r\n]+/g, " ").replace(/`/g, "").trim();
 }
 
 function escapeHtmlAttr(raw: string): string {

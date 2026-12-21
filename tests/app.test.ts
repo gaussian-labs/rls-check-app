@@ -3,9 +3,9 @@ import { createHmac, generateKeyPairSync } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
 import { createAppJwt, verifyWebhookSignature } from "../src/crypto.js";
-import { discoverMigrationRoots, isRelevantFilePath } from "../src/github.js";
+import { discoverMigrationRoots, GitHubClient, isRelevantFilePath, PR_COMMENT_MARKER } from "../src/github.js";
 import { WorkerPool } from "../src/pool.js";
-import { createServer } from "../src/server.js";
+import { checkPreFetchLimits, createServer, rootTouchedByFiles, sanitizeControlChars } from "../src/server.js";
 import { renderLandingPage, renderPrivacyPage, renderPrComment } from "../src/templates.js";
 
 test("verifyWebhookSignature validates HMAC timing-safely and createAppJwt signs RS256", () => {
@@ -120,11 +120,94 @@ test("HTTP server serves landing, privacy, healthz, rejects bad HMAC, and accept
     const goodSig = "sha256=" + createHmac("sha256", secret).update(payload).digest("hex");
     const okRes = await fetch(`${base}/webhooks/github`, {
       method: "POST",
-      headers: { "x-hub-signature-256": goodSig, "x-github-event": "ping" },
+      headers: {
+        "x-hub-signature-256": goodSig,
+        "x-github-event": "ping",
+        "x-github-delivery": "delivery-abc-123",
+      },
       body: payload,
     });
     assert.equal(okRes.status, 202);
+
+    // Duplicate delivery ID must be short-circuited cleanly
+    const dupRes = await fetch(`${base}/webhooks/github`, {
+      method: "POST",
+      headers: {
+        "x-hub-signature-256": goodSig,
+        "x-github-event": "ping",
+        "x-github-delivery": "delivery-abc-123",
+      },
+      body: payload,
+    });
+    assert.equal(dupRes.status, 200);
+    const dupJson = (await dupRes.json()) as { duplicate?: boolean };
+    assert.equal(dupJson.duplicate, true);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test("reliability: pre-fetch caps, monorepo root scoping, control-char sanitization, and >500 comment pagination", async () => {
+  // Pre-fetch caps reject oversized single blob and oversized total
+  assert.throws(() => checkPreFetchLimits([{ path: "a.sql", size: 2 * 1024 * 1024 }]), /single-file cap/);
+  assert.throws(
+    () =>
+      checkPreFetchLimits(
+        Array.from({ length: 6 }, (_, i) => ({ path: `m${i}.sql`, size: 950 * 1024 }))
+      ),
+    /Total migration SQL exceeds cap/
+  );
+  assert.doesNotThrow(() => checkPreFetchLimits([{ path: "001.sql", size: 1024 }]));
+
+  // Root supabase/migrations must NOT trigger when only apps/other/migrations/001.sql changed
+  assert.equal(rootTouchedByFiles("supabase/migrations", ["apps/other/migrations/001.sql"]), false);
+  assert.equal(rootTouchedByFiles("supabase/migrations", ["supabase/migrations/001.sql"]), true);
+  assert.equal(rootTouchedByFiles("supabase/migrations", ["rls.toml"]), true);
+  assert.equal(rootTouchedByFiles("apps/web/supabase/migrations", ["apps/web/rls.contract.json"]), true);
+  assert.equal(rootTouchedByFiles("apps/web/supabase/migrations", ["apps/api/migrations/001.sql"]), false);
+
+  // Control characters stripped cleanly
+  assert.equal(sanitizeControlChars("boom\r\n\tline\u0000two"), "boom line two");
+
+  // upsertPrComment paginates past 500 comments and PATCHes existing comment on page 6
+  const calls: Array<{ method: string; url: string; body?: string }> = [];
+  const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method || "GET";
+    calls.push({ method, url, body: init?.body ? String(init.body) : undefined });
+
+    if (method === "GET" && url.includes("/comments?")) {
+      const m = url.match(/page=(\d+)/);
+      const page = Number(m?.[1] || 1);
+      if (page < 6) {
+        return new Response(
+          JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ id: page * 1000 + i, body: "noise" }))),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify([{ id: 99999, body: `${PR_COMMENT_MARKER}\nold` }]), { status: 200 });
+    }
+    return new Response(JSON.stringify({ id: 99999 }), { status: 200 });
+  }) as typeof fetch;
+
+  const gh = new GitHubClient("tok", mockFetch, 2_000);
+  await gh.upsertPrComment("org", "repo", 1, "new report");
+  assert.ok(calls.some((c) => c.method === "PATCH" && c.url.endsWith("/issues/comments/99999")));
+  assert.ok(!calls.some((c) => c.method === "POST"));
+
+  // createCheckRun truncates oversized summary safely under 65 KB
+  await gh.createCheckRun("org", "repo", "sha123", "failure", "t", "x".repeat(80_000));
+  const checkCall = calls.find((c) => c.method === "POST" && c.url.endsWith("/check-runs"));
+  assert.ok(checkCall?.body);
+  const parsedCheck = JSON.parse(checkCall.body) as { output: { summary: string } };
+  assert.ok(parsedCheck.output.summary.length < 65_000);
+
+  // getBlobText enforces decoded byte cap
+  const bigBlobFetch = (async () =>
+    new Response(
+      JSON.stringify({ encoding: "base64", content: Buffer.alloc(2048, "a").toString("base64") }),
+      { status: 200 }
+    )) as typeof fetch;
+  const ghBig = new GitHubClient("tok", bigBlobFetch, 2_000);
+  await assert.rejects(() => ghBig.getBlobText("o", "r", "sha", 1024), /exceeds max allowed size/);
 });

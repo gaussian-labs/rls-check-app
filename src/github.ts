@@ -91,10 +91,18 @@ export function discoverMigrationRoots(tree: GitTreeEntry[]): DiscoveredMigratio
   return roots;
 }
 
+function enc(seg: string): string {
+  return encodeURIComponent(seg);
+}
+
 export class GitHubClient {
   private readonly baseUrl = "https://api.github.com";
 
-  constructor(private readonly token: string) {}
+  constructor(
+    private readonly token: string,
+    private readonly fetchImpl: typeof fetch = fetch,
+    private readonly timeoutMs = 4_000
+  ) {}
 
   static async forInstallation(appId: string, privateKeyPem: string, installationId: number): Promise<GitHubClient> {
     const jwt = createAppJwt(appId, privateKeyPem);
@@ -105,6 +113,7 @@ export class GitHubClient {
         Accept: "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
       },
+      signal: AbortSignal.timeout(4_000),
     });
     if (!res.ok) {
       throw new Error(`Failed to mint installation token: HTTP ${res.status}`);
@@ -114,7 +123,7 @@ export class GitHubClient {
   }
 
   private async request<T>(method: string, apiPath: string, body?: unknown): Promise<T> {
-    const res = await fetch(`${this.baseUrl}${apiPath}`, {
+    const res = await this.fetchImpl(`${this.baseUrl}${apiPath}`, {
       method,
       headers: {
         Authorization: `Bearer ${this.token}`,
@@ -123,6 +132,7 @@ export class GitHubClient {
         ...(body ? { "Content-Type": "application/json" } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
     if (!res.ok) {
       const txt = await res.text().catch(() => "");
@@ -136,7 +146,7 @@ export class GitHubClient {
     for (let page = 1; page <= 3; page++) {
       const batch = await this.request<Array<{ filename: string }>>(
         "GET",
-        `/repos/${owner}/${repo}/pulls/${prNumber}/files?per_page=100&page=${page}`
+        `/repos/${enc(owner)}/${enc(repo)}/pulls/${prNumber}/files?per_page=100&page=${page}`
       );
       for (const f of batch) files.push(f.filename);
       if (batch.length < 100) break;
@@ -145,27 +155,31 @@ export class GitHubClient {
   }
 
   async getTree(owner: string, repo: string, ref: string): Promise<{ tree: GitTreeEntry[]; truncated: boolean }> {
-    return this.request("GET", `/repos/${owner}/${repo}/git/trees/${encodeURIComponent(ref)}?recursive=1`);
+    return this.request("GET", `/repos/${enc(owner)}/${enc(repo)}/git/trees/${enc(ref)}?recursive=1`);
   }
 
-  async getBlobText(owner: string, repo: string, sha: string): Promise<string> {
+  async getBlobText(owner: string, repo: string, sha: string, maxBytes = 2 * 1024 * 1024): Promise<string> {
     const data = await this.request<{ content: string; encoding: string }>(
       "GET",
-      `/repos/${owner}/${repo}/git/blobs/${sha}`
+      `/repos/${enc(owner)}/${enc(repo)}/git/blobs/${enc(sha)}`
     );
-    if (data.encoding === "base64") {
-      return Buffer.from(data.content.replace(/\n/g, ""), "base64").toString("utf8");
+    const buf =
+      data.encoding === "base64"
+        ? Buffer.from(data.content.replace(/\n/g, ""), "base64")
+        : Buffer.from(data.content, "utf8");
+    if (buf.byteLength > maxBytes) {
+      throw new Error(`Blob ${sha} exceeds max allowed size (${buf.byteLength} > ${maxBytes} bytes)`);
     }
-    return data.content;
+    return buf.toString("utf8");
   }
 
   async upsertPrComment(owner: string, repo: string, prNumber: number, markdownBody: string): Promise<void> {
     const body = `${PR_COMMENT_MARKER}\n${markdownBody}`;
     let existingId: number | undefined;
-    for (let page = 1; page <= 5; page++) {
+    for (let page = 1; page <= 20; page++) {
       const comments = await this.request<Array<{ id: number; body?: string }>>(
         "GET",
-        `/repos/${owner}/${repo}/issues/${prNumber}/comments?per_page=100&page=${page}`
+        `/repos/${enc(owner)}/${enc(repo)}/issues/${prNumber}/comments?per_page=100&page=${page}`
       );
       const hit = comments.find((c) => typeof c.body === "string" && c.body.includes(PR_COMMENT_MARKER));
       if (hit) {
@@ -175,9 +189,9 @@ export class GitHubClient {
       if (comments.length < 100) break;
     }
     if (existingId !== undefined) {
-      await this.request("PATCH", `/repos/${owner}/${repo}/issues/comments/${existingId}`, { body });
+      await this.request("PATCH", `/repos/${enc(owner)}/${enc(repo)}/issues/comments/${existingId}`, { body });
     } else {
-      await this.request("POST", `/repos/${owner}/${repo}/issues/${prNumber}/comments`, { body });
+      await this.request("POST", `/repos/${enc(owner)}/${enc(repo)}/issues/${prNumber}/comments`, { body });
     }
   }
 
@@ -193,7 +207,7 @@ export class GitHubClient {
       summary.length > 64_000
         ? summary.slice(0, 63_900) + "\n\n*(truncated; see PR comment for full report)*"
         : summary;
-    await this.request("POST", `/repos/${owner}/${repo}/check-runs`, {
+    await this.request("POST", `/repos/${enc(owner)}/${enc(repo)}/check-runs`, {
       name: "rls-check",
       head_sha: headSha,
       status: "completed",
