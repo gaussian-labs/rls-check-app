@@ -353,7 +353,7 @@ export function renderPrivacyPage(): string {
       <h2>What we read (and never store)</h2>
       <ul>
         <li>When a pull request touches <code>.sql</code> migration files, <code>rls.toml</code>, or <code>rls.contract.json</code>, we fetch only those files via the GitHub Git Trees API.</li>
-        <li>Migrations are replayed ephemerally in memory inside an isolated PGlite WASM worker thread with a hard 3s SQL timeout and 10s worker kill timer.</li>
+        <li>Migrations are replayed ephemerally in memory inside an isolated PGlite WASM worker thread with a hard 3s SQL timeout and 8s worker kill timer.</li>
         <li><strong>We never persist your SQL, schema, or PR diffs</strong> to disk or any database, and we never send your code to LLMs or third-party APIs.</li>
         <li><strong>We never ask for database credentials</strong> or <code>Contents: Write</code> permissions.</li>
       </ul>
