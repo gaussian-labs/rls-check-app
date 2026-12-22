@@ -211,3 +211,78 @@ test("reliability: pre-fetch caps, monorepo root scoping, control-char sanitizat
   const ghBig = new GitHubClient("tok", bigBlobFetch, 2_000);
   await assert.rejects(() => ghBig.getBlobText("o", "r", "sha", 1024), /exceeds max allowed size/);
 });
+
+test("remote Streamable HTTP /mcp handles CORS, initialize, tools/list, get_snapshot_sql, and check_rls_sql", async () => {
+  const server = createServer({
+    appId: "12345",
+    privateKeyPem: "unused",
+    webhookSecret: "whsec",
+    installUrl: "https://github.com/apps/rls-check",
+    port: 0,
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const addr = server.address() as AddressInfo;
+  const mcpUrl = `http://127.0.0.1:${addr.port}/mcp`;
+
+  try {
+    const optRes = await fetch(mcpUrl, { method: "OPTIONS" });
+    assert.equal(optRes.status, 204);
+    assert.equal(optRes.headers.get("access-control-allow-origin"), "*");
+
+    const getRes = await fetch(mcpUrl, { method: "GET" });
+    assert.equal(getRes.status, 405);
+
+    const initRes = await fetch(mcpUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+    });
+    assert.equal(initRes.status, 200);
+    const initJson = (await initRes.json()) as { result: { serverInfo: { name: string } } };
+    assert.equal(initJson.result.serverInfo.name, "rls-check");
+
+    const listRes = await fetch(mcpUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+    });
+    const listJson = (await listRes.json()) as { result: { tools: Array<{ name: string }> } };
+    assert.deepEqual(
+      listJson.result.tools.map((t) => t.name),
+      ["check_rls_sql", "check_rls_snapshot", "get_snapshot_sql"]
+    );
+
+    const snapRes = await fetch(mcpUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "get_snapshot_sql", arguments: {} } }),
+    });
+    const snapJson = (await snapRes.json()) as { result: { content: Array<{ text: string }> } };
+    assert.ok(snapJson.result.content[0].text.includes("pg_policies"));
+
+    const chkRes = await fetch(mcpUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: {
+          name: "check_rls_sql",
+          arguments: {
+            sql: "CREATE TABLE public.mcp_http_notes (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, body text NOT NULL);",
+          },
+        },
+      }),
+    });
+    const chkJson = (await chkRes.json()) as { result: { content: Array<{ text: string }> } };
+    const payload = JSON.parse(chkJson.result.content[0].text) as {
+      replayStatus: string;
+      findings: Array<{ ruleId: string; verifiedPatch?: string }>;
+    };
+    assert.equal(payload.replayStatus, "complete");
+    assert.ok(payload.findings.some((f) => f.ruleId === "RLS-001" && Boolean(f.verifiedPatch)));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

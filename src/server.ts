@@ -2,6 +2,7 @@ import http from "node:http";
 import { pathToFileURL } from "node:url";
 import { verifyWebhookSignature } from "./crypto.js";
 import { discoverMigrationRoots, GitHubClient, isRelevantFilePath } from "./github.js";
+import { createMcpHttpHandler } from "./mcp_http.js";
 import { WorkerPool } from "./pool.js";
 import { renderLandingPage, renderPrivacyPage, renderPrComment } from "./templates.js";
 import type { WorkerOutput } from "./worker.js";
@@ -219,8 +220,14 @@ export function createServer(cfg: AppConfig, pool = new WorkerPool(1, 16, 8_000)
     }
     return true;
   };
+  const handleMcp = createMcpHttpHandler(pool);
   return http.createServer(async (req, res) => {
     const url = (req.url || "/").split("?")[0];
+
+    if (url === "/mcp") {
+      await handleMcp(req, res);
+      return;
+    }
 
     if (req.method === "GET" && url === "/") {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
