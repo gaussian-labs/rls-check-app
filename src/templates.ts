@@ -60,6 +60,55 @@ function safeHttpsUrl(raw: string): string {
   return "https://github.com/apps/rls-check";
 }
 
+const SEV_RANK: Record<string, number> = {
+  CRITICAL: 0,
+  HIGH: 1,
+  MEDIUM: 2,
+};
+
+function shortIssueLabel(ruleId: string, title: string): string {
+  switch (ruleId) {
+    case "RLS-001":
+      return "RLS disabled";
+    case "RLS-002":
+      return "Missing search_path";
+    case "RLS-003":
+      return "Anon SELECT leak";
+    case "RLS-004":
+      return "Cross-tenant SELECT";
+    case "RLS-005":
+      return /column-smuggling/i.test(title) ? "UPDATE smuggling" : "Cross-tenant UPDATE";
+    case "RLS-006":
+      if (/INSERT/i.test(title)) return "INSERT spoofing";
+      if (/DELETE/i.test(title)) return "Cross-tenant DELETE";
+      return "Permissive write policy";
+    case "RLS-007":
+      return /Materialized/i.test(title) ? "Exposed matview" : "View bypasses RLS";
+    case "RLS-008":
+      return "Unguarded RPC";
+    case "RLS-009":
+      if (/public = true/i.test(title)) return "Public bucket";
+      if (/anon/i.test(title)) return "Anon storage read";
+      if (/INSERT/i.test(title)) return "Storage INSERT spoof";
+      if (/DELETE/i.test(title)) return "Storage DELETE";
+      return "Cross-tenant storage";
+    case "RLS-010":
+      return "user_metadata trust";
+    case "RLS-011":
+      return "Self-row escalation";
+    case "RLS-012":
+      return "Slow per-row auth()";
+    default:
+      return ruleId;
+  }
+}
+
+function formatSqlForPr(sql: string): string {
+  return sql
+    .trim()
+    .replace(/\s+(AS RESTRICTIVE|AS PERMISSIVE|FOR (?:SELECT|INSERT|UPDATE|DELETE|ALL)|TO |USING \(|WITH CHECK \()/gi, "\n  $1");
+}
+
 function plainEnglishWhy(ruleId: string): string {
   switch (ruleId) {
     case "RLS-001":
@@ -109,12 +158,13 @@ export function renderPrComment(results: WorkerOutput[]): {
   if (!failed) {
     lines.push(`### ✅ rls-check passed`);
     lines.push(
-      `Replayed **${results.length}** migration root(s) in-memory (**${totalTables}** table(s), **${totalProbes}** probes, **${totalMs}ms**). No new Row-Level Security leaks or privilege widenings found.`
+      `Replayed **${results.length}** migration root(s) in real Postgres (**${totalTables}** table(s), **${totalProbes}** probes, **${totalMs}ms**). No new Row-Level Security leaks or privilege widenings found.`
     );
   } else {
-    lines.push(`### 🚨 rls-check blocked: ${totalIssues} issue(s), ${totalWidenings} privilege widening(s)`);
+    const wideningText = totalWidenings > 0 ? `, ${totalWidenings} privilege widening(s)` : "";
+    lines.push(`### 🚨 rls-check blocked: ${totalIssues} issue(s)${wideningText}`);
     lines.push(
-      `Replayed in-memory via PGlite WASM (**${totalTables}** table(s), **${totalProbes}** probes, **${totalMs}ms**). Fix the items below before merging:`
+      `Replayed in memory with real Postgres (**${totalTables}** table(s), **${totalProbes}** probes, **${totalMs}ms**). Fix the items below before merging:`
     );
   }
 
@@ -143,12 +193,18 @@ export function renderPrComment(results: WorkerOutput[]): {
     }
 
     if (res.unacceptedFindings.length > 0) {
+      const sorted = [...res.unacceptedFindings].sort(
+        (a, b) =>
+          (SEV_RANK[a.severity] ?? 9) - (SEV_RANK[b.severity] ?? 9) ||
+          a.ruleId.localeCompare(b.ruleId) ||
+          a.table.localeCompare(b.table)
+      );
       lines.push("");
-      lines.push("| Severity | Rule | Target | Location |");
-      lines.push("| :--- | :--- | :--- | :--- |");
-      for (const f of res.unacceptedFindings) {
+      lines.push("| Severity | Rule | Issue | Target | Location |");
+      lines.push("| :--- | :--- | :--- | :--- | :--- |");
+      for (const f of sorted) {
         lines.push(
-          `| **${escapeMd(f.severity)}** | \`${escapeMd(f.ruleId)}\` | \`${escapeMd(f.table)}\` | \`${escapeMd(f.file)}:${f.line}\` |`
+          `| **${escapeMd(f.severity)}** | \`${escapeMd(f.ruleId)}\` | ${escapeMd(shortIssueLabel(f.ruleId, f.title))} | \`${escapeMd(f.table)}\` | \`${escapeMd(f.file)}:${f.line}\` |`
         );
       }
 
@@ -156,21 +212,23 @@ export function renderPrComment(results: WorkerOutput[]): {
       lines.push("<details>");
       lines.push("<summary><strong>Why these matter &amp; exact fixes</strong></summary>");
       lines.push("");
-      for (const f of res.unacceptedFindings) {
-        lines.push(`**\`${escapeMd(f.ruleId)}\` on \`${escapeMd(f.table)}\`** (\`${escapeMd(f.file)}:${f.line}\`)`);
+      for (const f of sorted) {
+        lines.push(
+          `**\`${escapeMd(f.ruleId)}\` — ${escapeMd(shortIssueLabel(f.ruleId, f.title))} on \`${escapeMd(f.table)}\`** (\`${escapeMd(f.file)}:${f.line}\`)`
+        );
         lines.push(`- *Why it matters:* ${renderSafeProse(plainEnglishWhy(f.ruleId))}`);
         lines.push(`- *Proof:* ${renderSafeProse(f.counterexample)}`);
         if (f.verifiedPatch) {
-          lines.push(`- *Verified SQL fix (proven inside PGlite \`SAVEPOINT\`):*`);
+          lines.push(`- *Verified SQL fix (tested against your schema):*`);
           lines.push("```sql");
-          lines.push(f.verifiedPatch);
+          lines.push(formatSqlForPr(f.verifiedPatch));
           lines.push("```");
         } else {
           lines.push(`- *Fix:* ${renderSafeProse(f.help)}`);
           const sql = extractSqlSnippet(f.help);
           if (sql) {
             lines.push("```sql");
-            lines.push(sql);
+            lines.push(formatSqlForPr(sql));
             lines.push("```");
           }
         }
@@ -209,11 +267,13 @@ export function renderPrComment(results: WorkerOutput[]): {
 
   lines.push("");
   lines.push(
-    `<sub>Checked ephemerally in memory by <a href="https://www.gaussianlabs.dev/rls-check">rls-check</a> (MIT) · Zero SQL stored · Zero DB creds needed</sub>`
+    `<sub>Checked ephemerally in memory by <a href="https://rls-check-app-135010851380.us-central1.run.app">rls-check</a> (MIT) · Zero SQL stored · Zero DB creds needed</sub>`
   );
 
   const title = failed
-    ? `${totalIssues} RLS issue(s), ${totalWidenings} widening(s) found`
+    ? totalWidenings > 0
+      ? `${totalIssues} RLS issue(s), ${totalWidenings} widening(s) found`
+      : `${totalIssues} RLS issue(s) found`
     : `No new RLS leaks (${totalTables} tables verified)`;
 
   return {
@@ -279,11 +339,40 @@ const SHARED_CSS = `
     font-size: 14px;
   }
   .pr-mock-head { font-weight: 700; color: var(--accent); margin-bottom: 8px; }
+  .copy-row {
+    display: flex; align-items: center; gap: 10px;
+    background: #f1ece3; border: 1px solid var(--rule); border-radius: 8px;
+    padding: 8px 10px; overflow-x: auto;
+  }
+  .copy-row code {
+    background: transparent; padding: 0; white-space: nowrap; flex: 1; font-size: 13px;
+  }
+  .copy-btn {
+    background: var(--card); color: var(--ink); border: 1px solid var(--rule);
+    border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 600;
+    cursor: pointer; white-space: nowrap;
+  }
+  .copy-btn:hover { border-color: var(--ink); }
   footer { font-size: 13px; color: var(--muted); margin-top: 40px; border-top: 1px solid var(--rule); padding-top: 20px; }
   footer a { color: var(--ink); }
 `;
 
+const COPY_SCRIPT = `<script>
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest('.copy-btn');
+  if (!btn) return;
+  const text = btn.getAttribute('data-copy');
+  if (!text) return;
+  navigator.clipboard?.writeText(text).then(() => {
+    const old = btn.textContent;
+    btn.textContent = 'Copied';
+    setTimeout(() => { btn.textContent = old; }, 1400);
+  });
+});
+</script>`;
+
 export function renderLandingPage(installUrl = "https://github.com/apps/rls-check"): string {
+  const mcpUrl = "https://rls-check-app-135010851380.us-central1.run.app/mcp";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -295,10 +384,10 @@ export function renderLandingPage(installUrl = "https://github.com/apps/rls-chec
 <body>
   <div class="top-rule"></div>
   <main>
-    <div class="eyebrow">Gaussian Labs · Open-Source Postgres Security</div>
+    <div class="eyebrow">Gaussian Labs · v0.4.2 · MIT Open Source</div>
     <h1>Catch Supabase RLS leaks before they merge.</h1>
     <p class="lede">
-      Zero-config GitHub App powered by PGlite WASM. Replays your SQL migrations in memory, seeds two synthetic tenants, and proves whether one customer can read or edit another customer’s data — with exact one-line fixes right on your PR.
+      1-click GitHub App that runs real Postgres in memory (zero Docker, zero database password). It tests whether a logged-out visitor or another customer can read, edit, or delete data they shouldn’t — and tests its own SQL fix before suggesting it.
     </p>
     <div class="cta-row">
       <a class="btn btn-primary" href="${escapeHtmlAttr(safeHttpsUrl(installUrl))}">Install GitHub App (Free)</a>
@@ -308,11 +397,11 @@ export function renderLandingPage(installUrl = "https://github.com/apps/rls-chec
 
     <div class="card">
       <div class="pr-mock">
-        <div class="pr-mock-head">🚨 rls-check blocked: 2 issues, 1 privilege widening</div>
-        <p style="color:#5a6b82;margin-bottom:10px">Replayed in-memory via PGlite WASM (<strong>14</strong> tables, <strong>48</strong> probes, <strong>812ms</strong>).</p>
+        <div class="pr-mock-head">🚨 rls-check blocked: 2 issues found</div>
+        <p style="color:#5a6b82;margin-bottom:10px">Replayed in memory with real Postgres (<strong>14</strong> tables, <strong>48</strong> probes, <strong>812ms</strong>).</p>
         <ul style="color:#173462">
-          <li><strong>CRITICAL</strong> <code>RLS-007</code> on <code>public.admin_summary</code> — view lacks <code>security_invoker = true</code>. Fix: <code>ALTER VIEW public.admin_summary SET (security_invoker = true);</code></li>
-          <li><strong>CRITICAL</strong> <code>RLS-010</code> on <code>public.profiles</code> — policy trusts self-editable <code>user_metadata</code> instead of <code>app_metadata</code>.</li>
+          <li><strong>CRITICAL</strong> <code>RLS-007</code> · View bypasses RLS on <code>public.admin_summary</code> — tested fix: <code>ALTER VIEW public.admin_summary SET (security_invoker = true);</code></li>
+          <li><strong>CRITICAL</strong> <code>RLS-010</code> · <code>user_metadata</code> trust on <code>public.profiles</code> — switch to server-controlled <code>app_metadata</code>.</li>
         </ul>
       </div>
     </div>
@@ -324,9 +413,9 @@ export function renderLandingPage(installUrl = "https://github.com/apps/rls-chec
         <p style="color:var(--muted)">Auto-detects <code>supabase/migrations</code>, <code>migrations</code>, and <code>apps/*/supabase/migrations</code>. Skips PRs that don’t touch SQL.</p>
       </div>
       <div class="card">
-        <span class="badge">Argus-Style</span>
-        <h2 style="margin-top:10px">Access contracts</h2>
-        <p style="color:var(--muted)">Auto-derives <code>rls.contract.json</code> so PRs only fail on <em>new</em> privilege widenings — zero alert fatigue on legacy debt.</p>
+        <span class="badge">Baseline Contracts</span>
+        <h2 style="margin-top:10px">Zero alert fatigue</h2>
+        <p style="color:var(--muted)">Commit <code>rls.contract.json</code> once so PRs only fail on <em>new</em> permission leaks — never spam legacy tables.</p>
       </div>
       <div class="card">
         <span class="badge">Least Privilege</span>
@@ -340,15 +429,28 @@ export function renderLandingPage(installUrl = "https://github.com/apps/rls-chec
     </div>
 
     <div class="card">
-      <h2>Prefer running offline?</h2>
-      <p style="color:var(--muted)">Your team can always run the exact same MIT engine locally or in GitHub Actions with zero network access:</p>
-      <p><code>npx github:gaussian-labs/rls-check</code></p>
+      <h2>Connect via MCP (ChatGPT, Claude, Cursor)</h2>
+      <p style="color:var(--muted)">Stateless remote connector — paste migrations or metadata-only snapshots right inside chat (no DB password, nothing stored):</p>
+      <div class="copy-row">
+        <code>${escapeHtmlAttr(mcpUrl)}</code>
+        <button class="copy-btn" type="button" data-copy="${escapeHtmlAttr(mcpUrl)}">Copy</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Prefer running locally?</h2>
+      <p style="color:var(--muted)">Run the exact same 12 checks (<code>RLS-001</code>–<code>RLS-012</code>) offline in your terminal or CI with zero network access:</p>
+      <div class="copy-row">
+        <code>npx rls-check-cli</code>
+        <button class="copy-btn" type="button" data-copy="npx rls-check-cli">Copy</button>
+      </div>
     </div>
 
     <footer>
       Built by <a href="https://www.gaussianlabs.dev">Gaussian Labs</a> · <a href="/privacy">Privacy &amp; Security</a> · <a href="https://github.com/gaussian-labs/rls-check">GitHub</a>
     </footer>
   </main>
+  ${COPY_SCRIPT}
 </body>
 </html>`;
 }
@@ -365,23 +467,33 @@ export function renderPrivacyPage(): string {
 <body>
   <div class="top-rule"></div>
   <main>
-    <div class="eyebrow">rls-check GitHub App</div>
+    <div class="eyebrow">rls-check · Last updated Dec 22, 2026</div>
     <h1>Privacy &amp; Security Model</h1>
-    <p class="lede">Designed so small teams and security-conscious engineers can install it on private Supabase repos without hesitation.</p>
+    <p class="lede">Designed so small teams and security-conscious engineers can use the GitHub App or MCP connector without hesitation.</p>
 
     <div class="card">
-      <h2>What we read (and never store)</h2>
+      <h2>GitHub App — what we read (and never store)</h2>
       <ul>
-        <li>When a pull request touches <code>.sql</code> migration files, <code>rls.toml</code>, or <code>rls.contract.json</code>, we fetch only those files via the GitHub Git Trees API.</li>
-        <li>Migrations are replayed ephemerally in memory inside an isolated PGlite WASM worker thread with a hard 3s SQL timeout and 8s worker kill timer.</li>
+        <li>When a PR touches <code>.sql</code> migrations, <code>rls.toml</code>, or <code>rls.contract.json</code>, we fetch only those files (never your app source code).</li>
+        <li>Migrations run ephemerally in memory inside an isolated Postgres WASM worker thread with a hard 3s SQL timeout and 15s worker kill timer.</li>
         <li><strong>We never persist your SQL, schema, or PR diffs</strong> to disk or any database, and we never send your code to LLMs or third-party APIs.</li>
         <li><strong>We never ask for database credentials</strong> or <code>Contents: Write</code> permissions.</li>
       </ul>
     </div>
 
     <div class="card">
+      <h2>Hosted MCP endpoint (<code>/mcp</code>)</h2>
+      <ul>
+        <li>Stateless Streamable HTTP endpoint for ChatGPT, Claude, Cursor, and Windsurf connectors.</li>
+        <li>Accepts inline SQL migrations or metadata-only schema snapshots (never DB credentials or user rows).</li>
+        <li>Rate-limited per IP (15 tool calls/minute). Request bodies are processed strictly in memory and discarded immediately after responding.</li>
+        <li>Standard Cloud Run operational logs record HTTP status and latency only — never SQL payloads.</li>
+      </ul>
+    </div>
+
+    <div class="card">
       <h2>Self-hosting &amp; contact</h2>
-      <p style="color:var(--muted)">The entire engine is MIT-licensed at <a href="https://github.com/gaussian-labs/rls-check">github.com/gaussian-labs/rls-check</a>. Regulated teams can run it purely offline inside their own CI runner using <code>action.yml</code>.</p>
+      <p style="color:var(--muted)">The entire engine is MIT-licensed at <a href="https://github.com/gaussian-labs/rls-check">github.com/gaussian-labs/rls-check</a>. Regulated teams can run it purely offline in CI via <a href="https://github.com/gaussian-labs/rls-check/blob/main/action.yml"><code>action.yml</code></a> or <code>npx rls-check-cli mcp</code>.</p>
       <p style="color:var(--muted)">Questions or security disclosures: <a href="mailto:bright@gaussianlabs.dev">bright@gaussianlabs.dev</a></p>
     </div>
 

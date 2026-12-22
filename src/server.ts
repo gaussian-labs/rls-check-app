@@ -207,7 +207,7 @@ async function processPullRequest(cfg: AppConfig, pool: WorkerPool, payload: Pul
   }
 }
 
-export function createServer(cfg: AppConfig, pool = new WorkerPool(1, 16, 8_000)): http.Server {
+export function createServer(cfg: AppConfig, pool = new WorkerPool(1, 16, 15_000)): http.Server {
   const seenDeliveries = new Set<string>();
   const deliveryOrder: string[] = [];
   const markSeen = (id: string): boolean => {
