@@ -78,8 +78,14 @@ function plainEnglishWhy(ruleId: string): string {
       return "Views without security_invoker = true (and all materialized views) bypass table RLS and run with owner privileges.";
     case "RLS-008":
       return "Anyone who can call this RPC executes it with creator privileges without a verified caller identity check.";
+    case "RLS-009":
+      return "Private files in Supabase Storage can be listed, read, spoofed, or deleted across users (or served publicly bypassing SQL RLS).";
     case "RLS-010":
       return "Users can edit their own user_metadata via auth.updateUser() to spoof roles or tenant IDs.";
+    case "RLS-011":
+      return "Users can update a policy-referenced column (like role or org_id) on their own row to escalate privileges.";
+    case "RLS-012":
+      return "Unwrapped auth.uid() / auth.jwt() calls re-evaluate per row and hurt query performance at scale.";
     default:
       return "An access-control check detected a potential data exposure.";
   }
@@ -121,6 +127,13 @@ export function renderPrComment(results: WorkerOutput[]): {
       lines.push(`#### \`${escapeMd(res.migrationDir)}\``);
     }
 
+    if (res.report.replayStatus === "partial") {
+      lines.push("");
+      lines.push(
+        `> ⚠️ **Partial replay:** ${res.report.failedMigrations?.length || 0} migration(s) failed to apply cleanly in PGlite. Treat coverage below as incomplete.`
+      );
+    }
+
     if (widenings.length > 0) {
       lines.push("");
       lines.push("**Access contract widenings** (compared to committed `rls.contract.json`):");
@@ -147,12 +160,19 @@ export function renderPrComment(results: WorkerOutput[]): {
         lines.push(`**\`${escapeMd(f.ruleId)}\` on \`${escapeMd(f.table)}\`** (\`${escapeMd(f.file)}:${f.line}\`)`);
         lines.push(`- *Why it matters:* ${renderSafeProse(plainEnglishWhy(f.ruleId))}`);
         lines.push(`- *Proof:* ${renderSafeProse(f.counterexample)}`);
-        lines.push(`- *Fix:* ${renderSafeProse(f.help)}`);
-        const sql = extractSqlSnippet(f.help);
-        if (sql) {
+        if (f.verifiedPatch) {
+          lines.push(`- *Verified SQL fix (proven inside PGlite \`SAVEPOINT\`):*`);
           lines.push("```sql");
-          lines.push(sql);
+          lines.push(f.verifiedPatch);
           lines.push("```");
+        } else {
+          lines.push(`- *Fix:* ${renderSafeProse(f.help)}`);
+          const sql = extractSqlSnippet(f.help);
+          if (sql) {
+            lines.push("```sql");
+            lines.push(sql);
+            lines.push("```");
+          }
         }
         lines.push("");
       }
@@ -180,9 +200,9 @@ export function renderPrComment(results: WorkerOutput[]): {
     lines.push("");
     lines.push("No `rls.contract.json` was found. Commit one so future PRs only fail on *new* regressions:");
     lines.push("```bash");
-    lines.push("npx github:gaussian-labs/rls-check contract --write");
+    lines.push("npx rls-check-cli contract --write");
     lines.push("# or, if you have legacy tables to fix later:");
-    lines.push("npx github:gaussian-labs/rls-check contract --write --accept-existing");
+    lines.push("npx rls-check-cli contract --write --accept-existing");
     lines.push("```");
     lines.push("</details>");
   }
