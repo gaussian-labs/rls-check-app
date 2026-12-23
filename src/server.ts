@@ -241,6 +241,17 @@ export function createServer(cfg: AppConfig, pool = new WorkerPool(1, 16, 15_000
       return;
     }
 
+    if (req.method === "GET" && (url === "/mcp/.well-known/glama.json" || url === "/.well-known/glama.json")) {
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(
+        JSON.stringify({
+          $schema: "https://glama.ai/mcp/schemas/connector.json",
+          claim: "glama_claim_JIuGOAGjHXZgaLmQ9nJCcDAvE60tcog7",
+        })
+      );
+      return;
+    }
+
     if (req.method === "GET" && url === "/healthz") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true }));
