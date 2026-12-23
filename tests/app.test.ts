@@ -282,6 +282,16 @@ test("remote Streamable HTTP /mcp handles CORS, initialize, tools/list, get_snap
     };
     assert.equal(payload.replayStatus, "complete");
     assert.ok(payload.findings.some((f) => f.ruleId === "RLS-001" && Boolean(f.verifiedPatch)));
+
+    // Oversize payload (>512 KB) returns HTTP 413 cleanly without hanging/resetting
+    const bigRes = await fetch(mcpUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "a".repeat(600 * 1024),
+    });
+    assert.equal(bigRes.status, 413);
+    const bigJson = (await bigRes.json()) as { error?: { message?: string } };
+    assert.equal(bigJson.error?.message, "Payload too large");
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

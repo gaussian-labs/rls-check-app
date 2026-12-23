@@ -69,20 +69,39 @@ const MCP_TOOLS = [
 ];
 
 function readBody(req: http.IncomingMessage, maxBytes: number): Promise<Buffer> {
+  const rawLen = req.headers["content-length"];
+  const declaredLen = typeof rawLen === "string" ? Number(rawLen) : NaN;
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    // Do not destroy the socket before writing HTTP 413 (Cloud Run proxy can hang/reset).
+    req.resume();
+    return Promise.reject(new Error("Payload too large"));
+  }
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
+    let tooLarge = false;
     req.on("data", (chunk: Buffer) => {
       total += chunk.length;
       if (total > maxBytes) {
-        req.destroy();
-        reject(new Error("Payload too large"));
+        if (!tooLarge) {
+          tooLarge = true;
+          chunks.length = 0;
+          reject(new Error("Payload too large"));
+        }
+        // Keep draining boundedly so the 413 response flushes cleanly behind reverse proxies.
+        if (total > 16 * 1024 * 1024) {
+          req.destroy();
+        }
         return;
       }
       chunks.push(chunk);
     });
-    req.on("end", () => resolve(Buffer.concat(chunks)));
-    req.on("error", reject);
+    req.on("end", () => {
+      if (!tooLarge) resolve(Buffer.concat(chunks));
+    });
+    req.on("error", (err) => {
+      if (!tooLarge) reject(err);
+    });
   });
 }
 
@@ -143,7 +162,7 @@ export function createMcpHttpHandler(pool: WorkerPool) {
     try {
       raw = await readBody(req, MAX_MCP_BODY_BYTES);
     } catch {
-      res.writeHead(413, { "Content-Type": "application/json" });
+      res.writeHead(413, { "Content-Type": "application/json", Connection: "close" });
       res.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32000, message: "Payload too large" } }));
       return;
     }
@@ -179,7 +198,7 @@ export function createMcpHttpHandler(pool: WorkerPool) {
           result: {
             protocolVersion: "2024-11-05",
             capabilities: { tools: {} },
-            serverInfo: { name: "rls-check", version: "0.4.2" },
+            serverInfo: { name: "rls-check", version: "0.4.3" },
           },
         });
         return;
