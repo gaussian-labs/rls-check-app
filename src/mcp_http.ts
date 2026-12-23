@@ -179,7 +179,7 @@ export function createMcpHttpHandler(pool: WorkerPool) {
           result: {
             protocolVersion: "2024-11-05",
             capabilities: { tools: {} },
-            serverInfo: { name: "rls-check", version: "0.4.1" },
+            serverInfo: { name: "rls-check", version: "0.4.2" },
           },
         });
         return;
