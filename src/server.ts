@@ -252,7 +252,7 @@ export function createServer(cfg: AppConfig, pool = new WorkerPool(1, 16, 15_000
       return;
     }
 
-    if (req.method === "GET" && url === "/healthz") {
+    if (req.method === "GET" && (url === "/healthz" || url === "/health")) {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true }));
       return;
