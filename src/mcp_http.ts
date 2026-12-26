@@ -108,7 +108,8 @@ function readBody(req: http.IncomingMessage, maxBytes: number): Promise<Buffer> 
 function clientIp(req: http.IncomingMessage): string {
   const fwd = req.headers["x-forwarded-for"];
   if (typeof fwd === "string" && fwd.trim()) {
-    return fwd.split(",")[0].trim();
+    const parts = fwd.split(",").map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1];
   }
   return req.socket.remoteAddress || "unknown";
 }
@@ -124,8 +125,10 @@ export function createMcpHttpHandler(pool: WorkerPool) {
 
   const allowToolCall = (ip: string): boolean => {
     const now = Date.now();
-    if (buckets.size > MAX_BUCKETS) {
-      buckets.clear();
+    while (buckets.size >= MAX_BUCKETS && !buckets.has(ip)) {
+      const oldestKey = buckets.keys().next().value;
+      if (oldestKey === undefined) break;
+      buckets.delete(oldestKey);
     }
     const recent = (buckets.get(ip) || []).filter((ts) => now - ts < RATE_WINDOW_MS);
     if (recent.length >= MAX_TOOL_CALLS_PER_MIN) {
