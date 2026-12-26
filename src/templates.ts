@@ -246,7 +246,7 @@ export function renderPrComment(results: WorkerOutput[]): {
         lines.push(`- ${escapeMd(d.message)}`);
       }
       lines.push("");
-      lines.push("Run `npx rls-check contract --write` to update your baseline.");
+      lines.push("Run `npx rls-check-cli contract --write` to update your baseline.");
       lines.push("</details>");
     }
   }
@@ -384,7 +384,7 @@ export function renderLandingPage(installUrl = "https://github.com/apps/rls-chec
 <body>
   <div class="top-rule"></div>
   <main>
-    <div class="eyebrow">Gaussian Labs · v0.4.2 · MIT Open Source</div>
+    <div class="eyebrow">Gaussian Labs · v0.4.3 · MIT Open Source</div>
     <h1>Catch Supabase RLS leaks before they merge.</h1>
     <p class="lede">
       1-click GitHub App that runs real Postgres in memory (zero Docker, zero database password). It tests whether a logged-out visitor or another customer can read, edit, or delete data they shouldn’t — and tests its own SQL fix before suggesting it.
