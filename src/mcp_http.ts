@@ -1,5 +1,5 @@
 import type http from "node:http";
-import { SNAPSHOT_EXPORT_SQL, snapshotToMigrationSql, type SnapshotSchema } from "rls-check/dist/src/snapshot.js";
+import { SNAPSHOT_EXPORT_SQL, snapshotToMigrationSql, type SnapshotSchema } from "rls-check/snapshot";
 import type { WorkerPool } from "./pool.js";
 
 const MAX_MCP_BODY_BYTES = 512 * 1024;

@@ -1,7 +1,7 @@
 import { parentPort, workerData } from "node:worker_threads";
-import { diffContracts, type AccessContract, type ContractDrift } from "rls-check/dist/src/contract.js";
-import { parseRlsToml } from "rls-check/dist/src/config.js";
-import { runRlsCheckFromFiles, type MigrationFile, type ProbeReport } from "rls-check/dist/src/prober.js";
+import { diffContracts, type AccessContract, type ContractDrift } from "rls-check/contract";
+import { parseRlsToml } from "rls-check/config";
+import { runRlsCheckFromFiles, type MigrationFile, type ProbeReport } from "rls-check/prober";
 
 export interface WorkerInput {
   migrationDir: string;
