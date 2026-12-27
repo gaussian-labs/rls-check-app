@@ -199,6 +199,11 @@ export function renderPrComment(results: WorkerOutput[]): {
           a.ruleId.localeCompare(b.ruleId) ||
           a.table.localeCompare(b.table)
       );
+      const top = sorted[0];
+      lines.push("");
+      lines.push(
+        `> **Plain English:** ${renderSafeProse(plainEnglishWhy(top.ruleId))} (starting with \`${escapeMd(top.table)}\`).`
+      );
       lines.push("");
       lines.push("| Severity | Rule | Issue | Target | Location |");
       lines.push("| :--- | :--- | :--- | :--- | :--- |");
@@ -210,7 +215,7 @@ export function renderPrComment(results: WorkerOutput[]): {
 
       lines.push("");
       lines.push("<details>");
-      lines.push("<summary><strong>Why these matter &amp; exact fixes</strong></summary>");
+      lines.push("<summary><strong>Why these matter, verified SQL fixes &amp; 1-click agent prompt</strong></summary>");
       lines.push("");
       for (const f of sorted) {
         lines.push(
@@ -234,6 +239,16 @@ export function renderPrComment(results: WorkerOutput[]): {
         }
         lines.push("");
       }
+      const patchTargets = sorted
+        .slice(0, 3)
+        .map((f) => `${f.ruleId} on ${f.table} (${f.file}:${f.line})`)
+        .join(", ");
+      lines.push("**Using Cursor / Claude Code / Lovable? Paste this prompt:**");
+      lines.push("```text");
+      lines.push(
+        `Fix these Supabase RLS issues in a new migration and re-check with rls-check: ${patchTargets}. Use the verified SQL fixes above and preserve legitimate own-row access.`
+      );
+      lines.push("```");
       lines.push("</details>");
     }
 
