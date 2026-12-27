@@ -5,7 +5,7 @@ Zero-config 1-click GitHub App for Postgres & Supabase Row-Level Security (RLS),
 ## Features
 - **Zero config:** Auto-detects `supabase/migrations`, `migrations`, and monorepo `apps/*/supabase/migrations` via the Git Trees API.
 - **Fast-path skipping:** Ignores PRs that don't touch `.sql` migrations, `rls.toml`, or `rls.contract.json`.
-- **Hardened multi-tenant execution:** Timing-safe `X-Hub-Signature-256` HMAC verification, isolated `worker_threads` with a `10s` kill timer, concurrency cap (`2`), and `SET statement_timeout = '3000ms'` re-asserted inside PGlite.
+- **Hardened multi-tenant execution:** Timing-safe `X-Hub-Signature-256` HMAC verification, isolated `worker_threads` with a `15s` kill timer, concurrency cap (`2`), and `SET statement_timeout = '3000ms'` re-asserted inside PGlite.
 - **Clean dev/SME UX:** Single idempotent PR comment (`<!-- rls-check-report -->`) with plain-English explanations, expandable copy-paste SQL fixes, and a 10-second `rls.contract.json` onboarding tip.
 - **Built-in landing & privacy pages:** `GET /` and `GET /privacy` with zero external CDN dependencies.
 

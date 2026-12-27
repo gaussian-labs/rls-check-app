@@ -141,7 +141,7 @@ function plainEnglishWhy(ruleId: string): string {
 }
 
 export function renderPrComment(results: WorkerOutput[]): {
-  conclusion: "success" | "failure";
+  conclusion: "success" | "failure" | "neutral";
   title: string;
   body: string;
 } {
@@ -267,17 +267,27 @@ export function renderPrComment(results: WorkerOutput[]): {
 
   lines.push("");
   lines.push(
-    `<sub>Checked ephemerally in memory by <a href="https://rls-check-app-135010851380.us-central1.run.app">rls-check</a> (MIT) · Zero SQL stored · Zero DB creds needed</sub>`
+    `<sub>Checked ephemerally in memory by <a href="https://mcp.gaussianlabs.dev">rls-check</a> (MIT) · Zero SQL stored · Zero DB creds needed</sub>`
   );
+
+  // Don't hard-fail PRs on legacy tables before a repo has committed an rls.contract.json baseline.
+  const isAdvisoryOnly = failed && anyNoContract && totalWidenings === 0;
+  const conclusion: "success" | "failure" | "neutral" = !failed
+    ? "success"
+    : isAdvisoryOnly
+      ? "neutral"
+      : "failure";
 
   const title = failed
     ? totalWidenings > 0
       ? `${totalIssues} RLS issue(s), ${totalWidenings} widening(s) found`
-      : `${totalIssues} RLS issue(s) found`
+      : isAdvisoryOnly
+        ? `${totalIssues} existing RLS issue(s) found (advisory — no baseline yet)`
+        : `${totalIssues} RLS issue(s) found`
     : `No new RLS leaks (${totalTables} tables verified)`;
 
   return {
-    conclusion: failed ? "failure" : "success",
+    conclusion,
     title,
     body: lines.join("\n"),
   };

@@ -73,10 +73,15 @@ CREATE VIEW public.invoices_summary AS SELECT id, amount FROM public.invoices;
   assert.ok(out.unacceptedFindings.some((f) => f.ruleId === "RLS-007"));
 
   const rendered = renderPrComment([out]);
-  assert.equal(rendered.conclusion, "failure");
+  assert.equal(rendered.conclusion, "neutral");
   assert.match(rendered.body, /Why these matter/);
   assert.match(rendered.body, /rls\.contract\.json/);
   assert.match(rendered.body, /security_invoker = true/);
+  assert.match(rendered.body, /https:\/\/mcp\.gaussianlabs\.dev/);
+
+  // Once a baseline contract exists, findings hard-fail the PR check.
+  const baselined = renderPrComment([{ ...out, hasBaseContract: true }]);
+  assert.equal(baselined.conclusion, "failure");
 
   // Ensure landing and privacy HTML render cleanly
   assert.match(renderLandingPage(), /Catch Supabase RLS leaks before they merge/);
