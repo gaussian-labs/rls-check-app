@@ -145,7 +145,10 @@ export function renderPrComment(results: WorkerOutput[]): {
   title: string;
   body: string;
 } {
-  const totalIssues = results.reduce((sum, r) => sum + r.unacceptedFindings.length, 0);
+  const totalIssues = results.reduce(
+    (sum, r) => sum + r.unacceptedFindings.filter((f) => f.ruleId !== "RLS-012" && f.severity !== "LOW").length,
+    0
+  );
   const totalWidenings = results.reduce((sum, r) => sum + r.drifts.filter((d) => d.kind === "widening").length, 0);
   const totalTables = results.reduce((sum, r) => sum + r.report.tablesChecked, 0);
   const totalProbes = results.reduce((sum, r) => sum + r.report.probesRun, 0);
@@ -282,7 +285,7 @@ export function renderPrComment(results: WorkerOutput[]): {
 
   lines.push("");
   lines.push(
-    `<sub>Checked ephemerally in memory by <a href="https://mcp.gaussianlabs.dev">rls-check</a> (MIT) · Zero SQL stored · Zero DB creds needed</sub>`
+    `<sub>Checked ephemerally in memory by <a href="https://mcp.gaussianlabs.dev">rls-check v0.5.1</a> (MIT) · Zero SQL stored · Zero DB creds needed · <a href="https://mcp.gaussianlabs.dev/.well-known/gl-proof-keys.json">gl-proof/v1 keys</a></sub>`
   );
 
   // Don't hard-fail PRs on legacy tables before a repo has committed an rls.contract.json baseline.

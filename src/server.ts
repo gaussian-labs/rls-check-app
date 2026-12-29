@@ -207,7 +207,33 @@ async function processPullRequest(cfg: AppConfig, pool: WorkerPool, payload: Pul
   }
 }
 
+export interface ProofKeyEntry {
+  key_id: string;
+  alg: "Ed25519";
+  status: "active";
+  public_key_spki_b64: string;
+}
+
+function loadProofKeypair(): { keyId: string; publicKeySpkiB64: string; privateKeyPkcs8Pem: string } | null {
+  const raw = process.env.GL_PROOF_KEY_JSON;
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as { keyId?: string; publicKeySpkiB64?: string; privateKeyPkcs8Pem?: string };
+    if (parsed.keyId && parsed.publicKeySpkiB64 && parsed.privateKeyPkcs8Pem) {
+      return {
+        keyId: parsed.keyId,
+        publicKeySpkiB64: parsed.publicKeySpkiB64,
+        privateKeyPkcs8Pem: parsed.privateKeyPkcs8Pem,
+      };
+    }
+  } catch {
+    console.warn("[rls-check-app] Invalid GL_PROOF_KEY_JSON env var; proof signing disabled.");
+  }
+  return null;
+}
+
 export function createServer(cfg: AppConfig, pool = new WorkerPool(2, 24, 15_000)): http.Server {
+  const proofKeypair = loadProofKeypair();
   const seenDeliveries = new Set<string>();
   const deliveryOrder: string[] = [];
   const markSeen = (id: string): boolean => {
@@ -255,6 +281,22 @@ export function createServer(cfg: AppConfig, pool = new WorkerPool(2, 24, 15_000
     if (req.method === "GET" && (url === "/healthz" || url === "/health")) {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    if (req.method === "GET" && url === "/.well-known/gl-proof-keys.json") {
+      const keys: ProofKeyEntry[] = proofKeypair
+        ? [
+            {
+              key_id: proofKeypair.keyId,
+              alg: "Ed25519",
+              status: "active",
+              public_key_spki_b64: proofKeypair.publicKeySpkiB64,
+            },
+          ]
+        : [];
+      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=300" });
+      res.end(JSON.stringify({ spec: "gl-proof/v1", keys }));
       return;
     }
 
