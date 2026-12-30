@@ -278,42 +278,59 @@ export function createServer(cfg: AppConfig, pool = new WorkerPool(2, 24, 15_000
   const handleMcp = createMcpHttpHandler(pool);
   return http.createServer(async (req, res) => {
     const url = (req.url || "/").split("?")[0];
+    const isHead = req.method === "HEAD";
+    const isRead = req.method === "GET" || isHead;
+
+    // Baseline HTTP security headers on every response
+    res.setHeader("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
 
     if (url === "/mcp") {
       await handleMcp(req, res);
       return;
     }
 
-    if (req.method === "GET" && url === "/") {
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(renderLandingPage(cfg.installUrl));
+    if (isRead && url === "/") {
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' https: data:; frame-ancestors 'none'; base-uri 'none'",
+      });
+      res.end(isHead ? undefined : renderLandingPage(cfg.installUrl));
       return;
     }
 
-    if (req.method === "GET" && url === "/privacy") {
-      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      res.end(renderPrivacyPage());
+    if (isRead && url === "/privacy") {
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' https: data:; frame-ancestors 'none'; base-uri 'none'",
+      });
+      res.end(isHead ? undefined : renderPrivacyPage());
       return;
     }
 
-    if (req.method === "GET" && (url === "/mcp/.well-known/glama.json" || url === "/.well-known/glama.json")) {
+    if (isRead && (url === "/mcp/.well-known/glama.json" || url === "/.well-known/glama.json")) {
       res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
       res.end(
-        JSON.stringify({
-          $schema: "https://glama.ai/mcp/schemas/connector.json",
-          claim: "glama_claim_JIuGOAGjHXZgaLmQ9nJCcDAvE60tcog7",
-        })
+        isHead
+          ? undefined
+          : JSON.stringify({
+              $schema: "https://glama.ai/mcp/schemas/connector.json",
+              claim: "glama_claim_JIuGOAGjHXZgaLmQ9nJCcDAvE60tcog7",
+            })
       );
       return;
     }
 
-    if (req.method === "GET" && (url === "/healthz" || url === "/health")) {
+    if (isRead && (url === "/healthz" || url === "/health")) {
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true }));
+      res.end(isHead ? undefined : JSON.stringify({ ok: true }));
       return;
     }
 
-    if (req.method === "GET" && url === "/.well-known/gl-proof-keys.json") {
+    if (isRead && url === "/.well-known/gl-proof-keys.json") {
       const keys: ProofKeyEntry[] = proofKeypair
         ? [
             {
@@ -325,7 +342,7 @@ export function createServer(cfg: AppConfig, pool = new WorkerPool(2, 24, 15_000
           ]
         : [];
       res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "public, max-age=300" });
-      res.end(JSON.stringify({ spec: "gl-proof/v1", keys }));
+      res.end(isHead ? undefined : JSON.stringify({ spec: "gl-proof/v1", keys }));
       return;
     }
 

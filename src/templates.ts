@@ -98,6 +98,8 @@ function shortIssueLabel(ruleId: string, title: string): string {
       return "Self-row escalation";
     case "RLS-012":
       return "Slow per-row auth()";
+    case "RLS-013":
+      return "Vertical RBAC self-promotion";
     default:
       return ruleId;
   }
@@ -135,6 +137,8 @@ function plainEnglishWhy(ruleId: string): string {
       return "Users can update a policy-referenced column (like role or org_id) on their own row to escalate privileges.";
     case "RLS-012":
       return "Unwrapped auth.uid() / auth.jwt() calls re-evaluate per row and hurt query performance at scale.";
+    case "RLS-013":
+      return "Users can promote themselves by mutating a privilege column (like is_admin, role, or org_role) on their own row.";
     default:
       return "An access-control check detected a potential data exposure.";
   }
