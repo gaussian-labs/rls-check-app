@@ -18,6 +18,13 @@ interface JsonRpcRequest {
 const MCP_TOOLS = [
   {
     name: "check_rls_sql",
+    title: "Check Postgres/Supabase RLS SQL",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     description:
       "Check Postgres or Supabase Row-Level Security (RLS) SQL migrations in memory (no Docker, no database password, zero SQL stored). Tests whether logged-out or cross-tenant users can read, edit, or delete other users' data/files, detects slow initPlan policies, and returns SQL fixes tested inside a throwaway Postgres SAVEPOINT.",
     inputSchema: {
@@ -44,6 +51,13 @@ const MCP_TOOLS = [
   },
   {
     name: "check_rls_snapshot",
+    title: "Audit Metadata-Only RLS Snapshot",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     description:
       "Audit a metadata-only, zero-row-data schema snapshot JSON (exported via get_snapshot_sql) for live Supabase/Postgres RLS leaks and dashboard drift without sharing database credentials.",
     inputSchema: {
@@ -59,6 +73,13 @@ const MCP_TOOLS = [
   },
   {
     name: "get_snapshot_sql",
+    title: "Get Metadata Snapshot SQL Query",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     description:
       "Return the audited metadata-only, zero-row-data SQL query you can run in your own database environment to export a schema snapshot for check_rls_snapshot.",
     inputSchema: {
