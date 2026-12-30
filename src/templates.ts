@@ -140,7 +140,10 @@ function plainEnglishWhy(ruleId: string): string {
   }
 }
 
-export function renderPrComment(results: WorkerOutput[]): {
+export function renderPrComment(
+  results: WorkerOutput[],
+  proofReceipts: Array<{ root: string; json: string }> = []
+): {
   conclusion: "success" | "failure" | "neutral";
   title: string;
   body: string;
@@ -283,9 +286,24 @@ export function renderPrComment(results: WorkerOutput[]): {
     lines.push("</details>");
   }
 
+  if (proofReceipts.length > 0) {
+    lines.push("");
+    lines.push("<details>");
+    lines.push("<summary><strong>Signed verification receipt (<code>gl-proof/v1</code> · Ed25519 · <code>ci-attested</code>)</strong></summary>");
+    lines.push("");
+    for (const pr of proofReceipts) {
+      lines.push(`**Root:** \`${escapeMd(pr.root)}\``);
+      lines.push("```json");
+      lines.push(pr.json);
+      lines.push("```");
+    }
+    lines.push("Verify offline with `npx rls-check-cli verify <receipt.json> --require-tier ci-attested` against [`/.well-known/gl-proof-keys.json`](https://mcp.gaussianlabs.dev/.well-known/gl-proof-keys.json).");
+    lines.push("</details>");
+  }
+
   lines.push("");
   lines.push(
-    `<sub>Checked ephemerally in memory by <a href="https://mcp.gaussianlabs.dev">rls-check v0.5.1</a> (MIT) · Zero SQL stored · Zero DB creds needed · <a href="https://mcp.gaussianlabs.dev/.well-known/gl-proof-keys.json">gl-proof/v1 keys</a></sub>`
+    `<sub>Checked ephemerally in memory by <a href="https://mcp.gaussianlabs.dev">rls-check v0.5.2</a> (MIT) · Zero SQL stored · Zero DB creds needed · <a href="https://mcp.gaussianlabs.dev/.well-known/gl-proof-keys.json">gl-proof/v1 keys</a></sub>`
   );
 
   // Don't hard-fail PRs on legacy tables before a repo has committed an rls.contract.json baseline.

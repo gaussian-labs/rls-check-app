@@ -1,5 +1,6 @@
 import http from "node:http";
 import { pathToFileURL } from "node:url";
+import { buildProofPayload, canonicalJson, sha256Hex, signProof, type ProofKeypair } from "rls-check/proof";
 import { verifyWebhookSignature } from "./crypto.js";
 import { discoverMigrationRoots, GitHubClient, isRelevantFilePath } from "./github.js";
 import { createMcpHttpHandler } from "./mcp_http.js";
@@ -103,7 +104,12 @@ async function fetchBlobsBatched<T, R>(items: T[], concurrency: number, fn: (ite
   return results;
 }
 
-async function processPullRequest(cfg: AppConfig, pool: WorkerPool, payload: PullRequestPayload): Promise<void> {
+async function processPullRequest(
+  cfg: AppConfig,
+  pool: WorkerPool,
+  payload: PullRequestPayload,
+  proofKeypair: ProofKeypair | null = null
+): Promise<void> {
   const action = payload.action;
   if (!action || !["opened", "synchronize", "reopened"].includes(action)) return;
 
@@ -186,7 +192,30 @@ async function processPullRequest(cfg: AppConfig, pool: WorkerPool, payload: Pul
       results.push(out);
     }
 
-    const rendered = renderPrComment(results);
+    const rendered = renderPrComment(
+      results,
+      proofKeypair
+        ? results.map((out) => {
+            const now = new Date().toISOString();
+            const receipt = signProof(
+              buildProofPayload(out.report, {
+                adapterVersion: "0.5.2",
+                trustTier: "ci-attested",
+                subject: { repo: `${owner}/${repo}`, base_sha: baseSha, head_sha: headSha },
+                diffHash: sha256Hex(canonicalJson({ contract: out.report.contract, failed: out.report.failedMigrations })),
+                policyVersion: sha256Hex(canonicalJson({ hasBaseContract: out.hasBaseContract })),
+                failOn: "high",
+                drifts: out.drifts,
+                blockingSeverities: new Set(["CRITICAL", "HIGH"]),
+                issuedAt: now,
+                completedAt: now,
+              }),
+              proofKeypair
+            );
+            return { root: out.migrationDir, json: JSON.stringify(receipt, null, 2) };
+          })
+        : []
+    );
     await Promise.all([
       gh.upsertPrComment(owner, repo, prNumber, rendered.body),
       gh.createCheckRun(owner, repo, headSha, rendered.conclusion, rendered.title, rendered.body),
@@ -329,7 +358,7 @@ export function createServer(cfg: AppConfig, pool = new WorkerPool(2, 24, 15_000
       if (event === "pull_request" && waitForWebhook) {
         try {
           const payload = JSON.parse(rawBody.toString("utf8")) as PullRequestPayload;
-          await processPullRequest(cfg, pool, payload);
+          await processPullRequest(cfg, pool, payload, proofKeypair);
         } catch (err) {
           console.error("[rls-check-app] PR processing failed:", err instanceof Error ? err.message : String(err));
         }
@@ -344,7 +373,7 @@ export function createServer(cfg: AppConfig, pool = new WorkerPool(2, 24, 15_000
       if (event === "pull_request") {
         try {
           const payload = JSON.parse(rawBody.toString("utf8")) as PullRequestPayload;
-          await processPullRequest(cfg, pool, payload);
+          await processPullRequest(cfg, pool, payload, proofKeypair);
         } catch (err) {
           console.error("[rls-check-app] PR processing failed:", err instanceof Error ? err.message : String(err));
         }

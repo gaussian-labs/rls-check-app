@@ -10,8 +10,7 @@
     "test": "npm run build && node --test dist/tests/*.test.js"
   },
   "dependencies": {
-    "rls-check": "github:gaussian-labs/rls-check#main",
-    "rls-check-cli": "github:gaussian-labs/rls-check#v0.5.1"
+    "rls-check": "github:gaussian-labs/rls-check#v0.5.2"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
